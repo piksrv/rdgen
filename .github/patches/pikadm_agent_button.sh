@@ -86,6 +86,9 @@ Future<void> pikadmInstallAgent(String mode) async {
     var glpi = defaults['glpi'] != false;
     var monitoring = defaults['monitoring'] == true;
     var metrics = defaults['metrics'] == true;
+    // Owner 30.11.2026: Windows event logs to PIKADM over TLS; offered only by portals that know the component.
+    final logsOffered = defaults.containsKey('logs');
+    var logs = defaults['logs'] != false;
     final innRequired = check['inn_required'] == true;
     final innController = TextEditingController();
     var innError = '';
@@ -106,6 +109,7 @@ Future<void> pikadmInstallAgent(String mode) async {
           'glpi': glpi,
           'monitoring': monitoring,
           'metrics': metrics,
+          if (logsOffered) 'logs': logs,
           if (innRequired) 'inn': inn,
         });
       }
@@ -139,6 +143,9 @@ Future<void> pikadmInstallAgent(String mode) async {
           box('Zabbix Agent 2 и графики Grafana', 'мониторинг нагрузки и доступности', monitoring,
               (v) => monitoring = v),
           box('Prometheus exporter', 'windows_exporter для Prometheus', metrics, (v) => metrics = v),
+          if (logsOffered)
+            box('Журналы Windows в PIKADM', 'ошибки System и Application, по TLS, работает без VPN', logs,
+                (v) => logs = v),
           if (!innRequired && innError.isNotEmpty) Text(innError, style: const TextStyle(color: Colors.red)),
         ]),
         actions: [
