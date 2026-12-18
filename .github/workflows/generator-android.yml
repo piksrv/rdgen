@@ -637,6 +637,15 @@ jobs:
           PIKADM_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          # The secrets were stored with a UTF-8 BOM (and may end with a line break). GitHub masks only the raw
+          # value, so a cleaned copy would print unmasked: clean, then mask the cleaned copy before any use.
+          clean() { local v="${1#$'\xef\xbb\xbf'}"; v="${v//$'\r'/}"; v="${v//$'\n'/}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"; printf '%s' "$v"; }
+          for name in PIKADM_KS_ALIAS PIKADM_KS_PASS PIKADM_KEY_PASS; do
+            value=$(clean "${!name}")
+            [ -n "$value" ] || { echo "::error::$name is empty"; exit 1; }
+            echo "::add-mask::$value"
+            export "$name=$value"
+          done
           bt=$(ls -d /usr/local/lib/android/sdk/build-tools/*/ | sort -V | tail -n 1)
           echo "build-tools: $bt"
           ks="$RUNNER_TEMP/pikadm-release.p12"
