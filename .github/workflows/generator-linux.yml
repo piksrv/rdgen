@@ -241,6 +241,16 @@ jobs:
           name: bridge-artifact
           path: ./
 
+      # vcpkg 2026.07 (RustDesk 1.5.x) needs CMake 4.3+ for its SPDX scripts; the ARM64 runner has 3.31
+      # ("string sub-command JSON got an invalid mode 'STRING_ENCODE'"). Same as upstream flutter-build.yml 1.5.5.
+      - name: Install CMake 4.3 for vcpkg on Linux ARM64 (1.5.x)
+        if: ${{ steps.tc.outputs.vcpkg_files_cache == 'true' && matrix.job.arch == 'aarch64' && env.UPLOAD_ARTIFACT == 'true' }}
+        run: |
+          python3 -m pip install --user "cmake==4.3.0" || python3 -m pip install --user --break-system-packages "cmake==4.3.0"
+          user_base="$(python3 -m site --user-base)"
+          "${user_base}/bin/cmake" --version
+          echo "${user_base}/bin" >> "${GITHUB_PATH}"
+
       - name: Restore vcpkg binary cache (1.5.x)
         if: ${{ steps.tc.outputs.vcpkg_files_cache == 'true' && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true') }}
         uses: actions/cache@v4
@@ -587,7 +597,12 @@ jobs:
               dart run flutter_launcher_icons
               popd
             fi
-            python3 ./build.py --flutter --skip-cargo
+            # PIKADM: RustDesk 1.5.x packages the DRM capture backend (libdrmtap) by default and checks the
+            # library was built with it; our cargo build above does not build libdrmtap, so package without it
+            # (as 1.4.x). Older build.py has no --no-drm.
+            NO_DRM=""
+            grep -q -- "'--no-drm'" ./build.py && NO_DRM="--no-drm"
+            python3 ./build.py --flutter --skip-cargo $NO_DRM
             for name in rustdesk*??.deb; do
               mv "$name" /workspace/output/"${{ env.filename }}-${{ matrix.job.arch }}.deb"
             done
