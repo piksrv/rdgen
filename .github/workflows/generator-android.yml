@@ -641,7 +641,9 @@ jobs:
           echo "build-tools: $bt"
           ks="$RUNNER_TEMP/pikadm-release.p12"
           trap 'rm -f "$ks"' EXIT
-          printf '%s' "$PIKADM_KS_B64" | base64 -d > "$ks"
+          # The secret may carry line breaks (CRLF); decode leniently, as r0adkll (Buffer.from) did.
+          python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode("".join(os.environ["PIKADM_KS_B64"].split())))' > "$ks"
+          [ -s "$ks" ] || { echo "::error::empty keystore after decoding ANDROID_SIGNING_KEY"; exit 1; }
           apk="./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk"
           # Gradle already aligned the APK (16 KB pages for the .so files); apksigner keeps that.
           "${bt}apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias "$PIKADM_KS_ALIAS" \
