@@ -614,14 +614,6 @@ jobs:
           mv ../rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk ./${{ env.filename }}-${{ matrix.job.arch }}.apk
           popd
 
-      # PIKADM: print what Android sees (package, label, targetSdk); Android 17 warns below targetSdk 34.
-      - name: Show APK badging
-        continue-on-error: true
-        shell: bash
-        run: |
-          aapt=$(ls -d /usr/local/lib/android/sdk/build-tools/*/ | sort -V | tail -n 1)aapt
-          "$aapt" dump badging ./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|native-code):"
-
       - name: Report Status
         uses: fjogeleit/http-request-action@v1
         continue-on-error: true
@@ -631,9 +623,19 @@ jobs:
           customHeaders: '{"Content-Type": "application/json", "Authorization": "Bearer ${{ env.token }}"}'
           data: '{"uuid": "${{ env.uuid }}", "status": "75% complete"}'
       
+      # PIKADM (18.12.2026): the release key is in this repo's secrets. Sign with the newest build-tools on the
+      # runner (30.0.2 is not installed there any more, so signing used to fail and the debug-signed APK went out);
+      # a signing failure now fails the build instead of shipping a debug-signed APK.
+      - name: Pick build-tools for signing
+        if: env.ANDROID_SIGNING_KEY != null
+        shell: bash
+        run: |
+          BUILD_TOOL_VERSION=$(ls /usr/local/lib/android/sdk/build-tools/ | sort -V | tail -n 1)
+          echo "ANDROID_SIGN_TOOL_VERSION=$BUILD_TOOL_VERSION" >> $GITHUB_ENV
+          echo "build-tools: $BUILD_TOOL_VERSION"
+
       - uses: r0adkll/sign-android-release@v1
         name: Sign app APK
-        continue-on-error: true
         if: env.ANDROID_SIGNING_KEY != null
         id: sign-rustdesk
         with:
@@ -643,8 +645,29 @@ jobs:
           keyStorePassword: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
           keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
         env:
-          # override default build-tools version (29.0.3) -- optional
-          BUILD_TOOLS_VERSION: "30.0.2"
+          BUILD_TOOLS_VERSION: ${{ env.ANDROID_SIGN_TOOL_VERSION }}
+
+      # The action writes <name>-signed.apk next to the input; the portal expects <filename>-<arch>.apk.
+      - name: Use the signed APK
+        if: env.ANDROID_SIGNING_KEY != null
+        shell: bash
+        run: |
+          signed="${{ steps.sign-rustdesk.outputs.signedReleaseFile }}"
+          target="./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk"
+          [ -n "$signed" ] && [ -f "$signed" ] || { echo "::error::no signed APK from the sign step"; exit 1; }
+          if [ "$(realpath "$signed")" != "$(realpath "$target")" ]; then mv -f "$signed" "$target"; fi
+          ls -la ./signed-apk
+
+      # PIKADM: print what Android sees (package, label, targetSdk) and who signed it; Android 17 warns below
+      # targetSdk 34, and a release build must be signed by CN=PIKADM, not CN=Android Debug.
+      - name: Show APK badging and signer
+        continue-on-error: true
+        shell: bash
+        run: |
+          bt=$(ls -d /usr/local/lib/android/sdk/build-tools/*/ | sort -V | tail -n 1)
+          apk=./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk
+          "${bt}aapt" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|native-code):"
+          "${bt}apksigner" verify --print-certs "$apk" | grep -E "Signer #1 certificate (DN|SHA-256)"
 
       - name: send file to rdgen server
         if: ${{ env.rdgen == 'true' }}
