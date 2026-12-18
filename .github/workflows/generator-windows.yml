@@ -315,6 +315,16 @@ jobs:
           customHeaders: '{"Content-Type": "application/json", "Authorization": "Bearer ${{ env.token }}"}'
           data: '{"uuid": "${{ env.uuid }}", "status": "10% complete"}'
 
+      # PIKADM: the windows-2022 image no longer has unzip (11.12.2026); flutter-action and the
+      # usbmmidd/sign steps need it (upstream rdgen d353c9c, c996d6d).
+      - name: Install unzip
+        shell: pwsh
+        run: |
+          choco install unzip -y --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install unzip"
+          }
+
       - name: Install flutter
         uses: subosito/flutter-action@v2.12.0 #https://github.com/subosito/flutter-action/issues/277
         with:
