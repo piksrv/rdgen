@@ -94,7 +94,13 @@ jobs:
         run: |
           cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
           cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
-          pushd flutter && sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' pubspec.yaml && flutter pub get && popd
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          # RustDesk 1.5.x ships the pubspec.lock entries Flutter 3.22.3 resolves after that downgrade
+          # (its own bridge.yml applies it the same way); older tags do not have the file.
+          if [ -f .github/patches/flutter_3.22_bridge_pubspec.lock.diff ] && [ "${{ env.FLUTTER_VERSION }}" = "3.22.3" ]; then
+            git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          fi
+          pushd flutter && flutter pub get && popd
 
       - name: Run flutter rust bridge
         run: |

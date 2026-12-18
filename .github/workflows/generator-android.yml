@@ -210,6 +210,35 @@ jobs:
           repository: rustdesk/rustdesk
           submodules: recursive
 
+      # PIKADM: RustDesk 1.5.x (targetSdk/compileSdk 36, AGP 8.10) is built upstream with NDK r28c and
+      # the vcpkg baseline of its own vcpkg.json (2026.07). That vcpkg no longer has the x-gha binary
+      # cache, so 1.5.x and master use a files cache kept with actions/cache. 1.4.x and older keep the
+      # toolchain these builds have always used.
+      - name: Pick toolchain for this RustDesk version
+        id: tc
+        shell: bash
+        run: |
+          case "${VERSION}" in
+            1.[0-4].*)
+              echo "ndk=${NDK_VERSION}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_commit=${VCPKG_COMMIT_ID}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_binary_sources=${VCPKG_BINARY_SOURCES}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_files_cache=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              baseline=$(grep -oE '"baseline": *"[0-9a-f]{40}"' vcpkg.json | head -n 1 | grep -oE '[0-9a-f]{40}' || true)
+              [ -n "$baseline" ] || baseline=9e593bb18ea69cc5095e012465dcd675a822ed0d
+              cache_dir="${RUNNER_TEMP}/vcpkg-bincache"
+              mkdir -p "$cache_dir"
+              echo "ndk=r28c" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_commit=${baseline}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_binary_sources=clear;files,${cache_dir},readwrite" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_files_cache=true" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+          cat "$GITHUB_OUTPUT"
+          grep -nE 'compileSdk|targetSdk|minSdk' flutter/android/app/build.gradle || true
+
       - name: Install flutter
         uses: subosito/flutter-action@v2
         with:
@@ -226,17 +255,29 @@ jobs:
       - uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
-          ndk-version: ${{ env.NDK_VERSION }}
+          ndk-version: ${{ steps.tc.outputs.ndk }}
           add-to-path: true
+
+      - name: Restore vcpkg binary cache (1.5.x)
+        if: ${{ steps.tc.outputs.vcpkg_files_cache == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          # One entry per vcpkg baseline and target: saved by the first successful build, reused after.
+          key: vcpkg-bin-android-${{ steps.tc.outputs.vcpkg_commit }}-${{ matrix.job.target }}
 
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@v11
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.tc.outputs.vcpkg_binary_sources }}
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
-          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          vcpkgGitCommitId: ${{ steps.tc.outputs.vcpkg_commit }}
           doNotCache: false
 
       - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.tc.outputs.vcpkg_binary_sources }}
         run: |
           case ${{ matrix.job.target }} in
             aarch64-linux-android)
@@ -373,7 +414,10 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          sed -i -e 's|com.carriez.flutter_hbb|${{ env.androidappid }}|' ./flutter/android/app/build.gradle
+          # Only applicationId (the installed identity). RustDesk 1.5.x also has `namespace
+          # "com.carriez.flutter_hbb"` in build.gradle; that must stay, the Kotlin sources live there.
+          sed -i -E 's|^([[:space:]]*applicationId[[:space:]]+)"com\.carriez\.flutter_hbb"|\1"${{ env.androidappid }}"|' ./flutter/android/app/build.gradle
+          grep -nE 'applicationId|namespace' ./flutter/android/app/build.gradle
 
       - name: change download link to custom
         if: env.downloadLink != 'https://rustdesk.com/download'
@@ -418,7 +462,8 @@ jobs:
         continue-on-error: true
         if: env.xOffline == 'true'
         run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.diff
+          # PIKADM: our copy (upstream rdgen dropped xoffline.diff); 2 lines of context fit 1.4.x and 1.5.x.
+          curl -fsSL "https://raw.githubusercontent.com/piksrv/rdgen/${{ github.sha }}/.github/patches/xoffline.diff" -o xoffline.diff
           git apply xoffline.diff
 
       - name: hide-cm
@@ -568,6 +613,14 @@ jobs:
           mkdir -p signed-apk; pushd signed-apk
           mv ../rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk ./${{ env.filename }}-${{ matrix.job.arch }}.apk
           popd
+
+      # PIKADM: print what Android sees (package, label, targetSdk); Android 17 warns below targetSdk 34.
+      - name: Show APK badging
+        continue-on-error: true
+        shell: bash
+        run: |
+          aapt=$(ls -d /usr/local/lib/android/sdk/build-tools/*/ | sort -V | tail -n 1)aapt
+          "$aapt" dump badging ./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|native-code):"
 
       - name: Report Status
         uses: fjogeleit/http-request-action@v1
