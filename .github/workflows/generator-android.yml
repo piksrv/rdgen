@@ -623,40 +623,32 @@ jobs:
           customHeaders: '{"Content-Type": "application/json", "Authorization": "Bearer ${{ env.token }}"}'
           data: '{"uuid": "${{ env.uuid }}", "status": "75% complete"}'
       
-      # PIKADM (18.12.2026): the release key is in this repo's secrets. Sign with the newest build-tools on the
-      # runner (30.0.2 is not installed there any more, so signing used to fail and the debug-signed APK went out);
-      # a signing failure now fails the build instead of shipping a debug-signed APK.
-      - name: Pick build-tools for signing
+      # PIKADM (18.12.2026): sign with the PIKADM release key from this repo's secrets. Not r0adkll/sign-android-release:
+      # it passes the keystore password on the apksigner command line (`--ks-pass pass:...`) and the run log showed
+      # it in clear text. apksigner reads the passwords from the environment here; the keystore lives in RUNNER_TEMP
+      # only for this step. Any failure fails the build: a debug-signed APK must never reach the portal.
+      - name: Sign APK with the PIKADM release key
         if: env.ANDROID_SIGNING_KEY != null
         shell: bash
-        run: |
-          BUILD_TOOL_VERSION=$(ls /usr/local/lib/android/sdk/build-tools/ | sort -V | tail -n 1)
-          echo "ANDROID_SIGN_TOOL_VERSION=$BUILD_TOOL_VERSION" >> $GITHUB_ENV
-          echo "build-tools: $BUILD_TOOL_VERSION"
-
-      - uses: r0adkll/sign-android-release@v1
-        name: Sign app APK
-        if: env.ANDROID_SIGNING_KEY != null
-        id: sign-rustdesk
-        with:
-          releaseDirectory: ./signed-apk
-          signingKeyBase64: ${{ secrets.ANDROID_SIGNING_KEY }}
-          alias: ${{ secrets.ANDROID_ALIAS }}
-          keyStorePassword: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
         env:
-          BUILD_TOOLS_VERSION: ${{ env.ANDROID_SIGN_TOOL_VERSION }}
-
-      # The action writes <name>-signed.apk next to the input; the portal expects <filename>-<arch>.apk.
-      - name: Use the signed APK
-        if: env.ANDROID_SIGNING_KEY != null
-        shell: bash
+          PIKADM_KS_B64: ${{ secrets.ANDROID_SIGNING_KEY }}
+          PIKADM_KS_ALIAS: ${{ secrets.ANDROID_ALIAS }}
+          PIKADM_KS_PASS: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+          PIKADM_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          signed="${{ steps.sign-rustdesk.outputs.signedReleaseFile }}"
-          target="./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk"
-          [ -n "$signed" ] && [ -f "$signed" ] || { echo "::error::no signed APK from the sign step"; exit 1; }
-          if [ "$(realpath "$signed")" != "$(realpath "$target")" ]; then mv -f "$signed" "$target"; fi
-          ls -la ./signed-apk
+          set -euo pipefail
+          bt=$(ls -d /usr/local/lib/android/sdk/build-tools/*/ | sort -V | tail -n 1)
+          echo "build-tools: $bt"
+          ks="$RUNNER_TEMP/pikadm-release.p12"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$PIKADM_KS_B64" | base64 -d > "$ks"
+          apk="./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk"
+          # Gradle already aligned the APK (16 KB pages for the .so files); apksigner keeps that.
+          "${bt}apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias "$PIKADM_KS_ALIAS" \
+            --ks-pass env:PIKADM_KS_PASS --key-pass env:PIKADM_KEY_PASS --out "$apk.signed" "$apk"
+          "${bt}apksigner" verify "$apk.signed"
+          mv -f "$apk.signed" "$apk"
+          rm -f "$apk.signed.idsig" "$apk.idsig"
 
       # PIKADM: print what Android sees (package, label, targetSdk) and who signed it; Android 17 warns below
       # targetSdk 34, and a release build must be signed by CN=PIKADM, not CN=Android Debug.
@@ -666,8 +658,9 @@ jobs:
         run: |
           bt=$(ls -d /usr/local/lib/android/sdk/build-tools/*/ | sort -V | tail -n 1)
           apk=./signed-apk/${{ env.filename }}-${{ matrix.job.arch }}.apk
-          "${bt}aapt" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|native-code):"
-          "${bt}apksigner" verify --print-certs "$apk" | grep -E "Signer #1 certificate (DN|SHA-256)"
+          "${bt}aapt" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|native-code):" || true
+          "${bt}apksigner" verify --print-certs "$apk" 2>&1 | grep -E "certificate (DN|SHA-256)" || true
+          "${bt}zipalign" -c -P 16 -v 4 "$apk" | tail -n 1 || true
 
       - name: send file to rdgen server
         if: ${{ env.rdgen == 'true' }}
