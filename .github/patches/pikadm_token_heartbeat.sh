@@ -12,7 +12,7 @@ sync=src/hbbs_http/sync.rs
 ui=src/ui_interface.rs
 account=src/hbbs_http/account.rs
 
-perl -0pi -e 's/crate::post_request\(url\.replace\("heartbeat", "sysinfo"\), (v(?:\.to_string\(\))?), ""\)/crate::post_request(url.replace("heartbeat", "sysinfo"), $1, &pikadm_auth_header())/; s/crate::post_request\(url\.clone\(\), v\.to_string\(\), ""\)/crate::post_request(url.clone(), v.to_string(), &pikadm_auth_header())/' "$sync"
+perl -0pi -e 's/crate::post_request\(url\.replace\("heartbeat", "sysinfo"\), (v(?:\.to_string\(\))?), ""\)/crate::post_request(url.replace("heartbeat", "sysinfo"), $1, &pikadm_auth_header())/; s/crate::post_request\((url(?:\.clone\(\))?), v\.to_string\(\), ""\)/crate::post_request($1, v.to_string(), &pikadm_auth_header())/' "$sync"
 cat >> "$sync" <<'EOF'
 
 // PIKADM: portal login token for heartbeat/sysinfo (see .github/patches/pikadm_token_heartbeat.sh in rdgen).
@@ -30,7 +30,10 @@ fn pikadm_auth_header() -> String {
 EOF
 
 # Windows runners check sources out with CRLF: the patterns accept both line endings.
-perl -0pi -e 's/(pub fn set_local_option\(key: String, value: String\) \{\r?\n)([ \t]*)(LocalConfig::set_option\(key\.clone\(\), value(?:\.clone\(\))?\);)/$1$2if key == "access_token" {\n$2    set_option("pikadm-access-token".to_owned(), value.clone());\n$2}\n$2$3/' "$ui"
+# 1.4.x: LocalConfig::set_option is the first line of set_local_option; 1.5.x has a #[cfg(windows)] block
+# before it, so indented body lines may come first (never past the closing brace at column 0).
+# 1.5.x also sends the heartbeat with `url` instead of `url.clone()`.
+perl -0pi -e 's/(pub fn set_local_option\(key: String, value: String\) \{\r?\n(?:[ \t]+[^\n]*\n)*?)([ \t]*)(LocalConfig::set_option\(key\.clone\(\), value(?:\.clone\(\))?\);)/$1$2if key == "access_token" {\n$2    set_option("pikadm-access-token".to_owned(), value.clone());\n$2}\n$2$3/' "$ui"
 
 perl -0pi -e 's/("access_token"\.to_owned\(\),\r?\n\s*auth_body\.access_token\.clone\(\),\r?\n([ \t]*)\);\r?\n)/$1$2crate::ui_interface::set_option("pikadm-access-token".to_owned(), auth_body.access_token.clone());\n/' "$account"
 

@@ -136,6 +136,16 @@ jobs:
           repository: rustdesk/rustdesk
           submodules: recursive
 
+      # PIKADM: the windows-2022 image no longer has unzip (11.12.2026); flutter-action and the
+      # usbmmidd/sign steps need it (upstream rdgen d353c9c, c996d6d).
+      - name: Install unzip
+        shell: pwsh
+        run: |
+          choco install unzip -y --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install unzip"
+          }
+
       - name: Install ImageMagick on Windows
         run: |
           choco install -y imagemagick.app --no-progress
