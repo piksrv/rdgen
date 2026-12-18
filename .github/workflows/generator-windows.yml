@@ -157,6 +157,32 @@ jobs:
           repository: rustdesk/rustdesk
           submodules: recursive
 
+      # PIKADM: RustDesk 1.5.x is built upstream with the vcpkg baseline of its own vcpkg.json (2026.07).
+      # That vcpkg has no x-gha binary cache, so 1.5.x and master use a files cache kept with
+      # actions/cache. 1.4.x and older keep vcpkg 120deac and x-gha as before.
+      - name: Pick vcpkg for this RustDesk version
+        id: tc
+        shell: bash
+        run: |
+          case "${VERSION}" in
+            1.[0-4].*)
+              echo "vcpkg_commit=${VCPKG_COMMIT_ID}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_binary_sources=${VCPKG_BINARY_SOURCES}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_files_cache=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              baseline=$(grep -oE '"baseline": *"[0-9a-f]{40}"' vcpkg.json | head -n 1 | grep -oE '[0-9a-f]{40}' || true)
+              [ -n "$baseline" ] || baseline=9e593bb18ea69cc5095e012465dcd675a822ed0d
+              # vcpkg wants a native path; cygpath gives one with forward slashes.
+              cache_dir="$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/vcpkg-bincache"
+              mkdir -p "$cache_dir"
+              echo "vcpkg_commit=${baseline}" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_binary_sources=clear;files,${cache_dir},readwrite" >> "$GITHUB_OUTPUT"
+              echo "vcpkg_files_cache=true" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+          cat "$GITHUB_OUTPUT"
+
       - name: Restore bridge files
         uses: actions/download-artifact@master
         with:
@@ -340,16 +366,27 @@ jobs:
           customHeaders: '{"Content-Type": "application/json", "Authorization": "Bearer ${{ env.token }}"}'
           data: '{"uuid": "${{ env.uuid }}", "status": "20% complete"}'
 
+      - name: Restore vcpkg binary cache (1.5.x)
+        if: ${{ steps.tc.outputs.vcpkg_files_cache == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          # One entry per vcpkg baseline and triplet: saved by the first successful build, reused after.
+          key: vcpkg-bin-windows-${{ steps.tc.outputs.vcpkg_commit }}-${{ matrix.job.vcpkg-triplet }}
+
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@v11
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.tc.outputs.vcpkg_binary_sources }}
         with:
           vcpkgDirectory: C:\vcpkg
-          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          vcpkgGitCommitId: ${{ steps.tc.outputs.vcpkg_commit }}
           doNotCache: false
 
       - name: Install vcpkg dependencies
         env:
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
+          VCPKG_BINARY_SOURCES: ${{ steps.tc.outputs.vcpkg_binary_sources }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
             install \
@@ -424,7 +461,8 @@ jobs:
         continue-on-error: true
         if: env.xOffline == 'true'
         run: |
-          Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.diff -OutFile xoffline.diff
+          # PIKADM: our copy (upstream rdgen dropped xoffline.diff); 2 lines of context fit 1.4.x and 1.5.x.
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/piksrv/rdgen/${{ github.sha }}/.github/patches/xoffline.diff -OutFile xoffline.diff
           git apply xoffline.diff
 
       - name: removeNewVersionNotif
